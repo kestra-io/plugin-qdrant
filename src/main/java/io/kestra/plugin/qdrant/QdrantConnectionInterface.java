@@ -1,5 +1,6 @@
 package io.kestra.plugin.qdrant;
 
+import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.models.property.Property;
 import io.swagger.v3.oas.annotations.media.Schema;
 
@@ -27,4 +28,10 @@ public interface QdrantConnectionInterface {
         description = "Whether to use TLS/SSL for secure gRPC connection."
     )
     Property<Boolean> getTlsEnabled();
+
+    @Schema(
+        title = "Proxy configuration",
+        description = "HTTP proxy used to reach Qdrant. Set `type: HTTP`, `address` and `port`, plus `username` and `password` for Basic authentication. SOCKS is not supported."
+    )
+    ProxyConfiguration getProxy();
 }
