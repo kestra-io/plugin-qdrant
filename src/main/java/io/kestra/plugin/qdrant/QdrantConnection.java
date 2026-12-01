@@ -194,7 +194,7 @@ public abstract class QdrantConnection extends Task implements QdrantConnectionI
                         @Override
                         public void onClose(Status status, Metadata trailers) {
                             if (status.getCode() == Status.Code.UNAVAILABLE) {
-                                status = status.augmentDescription("through HTTP proxy " + proxy + ", check that the proxy is reachable");
+                                status = status.augmentDescription("through HTTP proxy " + proxy + ": check that the proxy is reachable, that its credentials are correct, and that it can reach Qdrant");
                             }
                             super.onClose(status, trailers);
                         }

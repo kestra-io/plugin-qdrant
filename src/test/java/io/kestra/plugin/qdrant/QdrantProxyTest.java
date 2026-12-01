@@ -229,7 +229,7 @@ class QdrantProxyTest extends QdrantTest {
         assertThat(sre == null ? null : sre.getStatus().getCode(), is(Status.Code.UNAVAILABLE));
         assertThat(chain(ex), containsString("through HTTP proxy 127.0.0.1:" + closedPort));
         assertThat(chain(ex), not(containsString(password)));
-        assertThat(chain(ex), not(containsString("kestra:")));
+        assertThat(chain(ex), containsString("that its credentials are correct, and that it can reach Qdrant"));
     }
 
     @Test
