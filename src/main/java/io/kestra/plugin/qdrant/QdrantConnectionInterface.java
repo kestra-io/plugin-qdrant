@@ -31,7 +31,12 @@ public interface QdrantConnectionInterface {
 
     @Schema(
         title = "Proxy configuration",
-        description = "HTTP proxy used to reach Qdrant. Set `type: HTTP`, `address` and `port`, plus `username` and `password` for Basic authentication. SOCKS is not supported."
+        description = """
+            HTTP proxy used to reach Qdrant, for example when the workers can only get out through a proxy. \
+            The gRPC traffic is tunnelled with HTTP `CONNECT`, with Basic authentication when `username` and `password` are set. \
+            The proxy is used when `address` is set, and then `type: HTTP` and `port` are required \
+            (`type` defaults to `DIRECT`, which means no proxy). `SOCKS` proxies and non-Basic proxy authentication (NTLM, Kerberos) are not supported. \
+            Use `secret()` for the credentials."""
     )
     ProxyConfiguration getProxy();
 }

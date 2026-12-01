@@ -9,16 +9,26 @@ import io.kestra.core.models.tasks.common.FetchOutput;
 import io.kestra.core.models.tasks.common.FetchType;
 import io.kestra.core.runners.RunContext;
 import io.kestra.core.serializers.FileSerde;
+import io.grpc.CallOptions;
+import io.grpc.Channel;
+import io.grpc.ClientCall;
+import io.grpc.ClientInterceptor;
+import io.grpc.ForwardingClientCall;
+import io.grpc.ForwardingClientCallListener;
+import io.grpc.HttpConnectProxiedSocketAddress;
+import io.grpc.LoadBalancerProvider;
+import io.grpc.LoadBalancerRegistry;
+import io.grpc.ManagedChannel;
+import io.grpc.ManagedChannelBuilder;
+import io.grpc.Metadata;
+import io.grpc.MethodDescriptor;
+import io.grpc.Status;
 import io.qdrant.client.ConditionFactory;
 import io.qdrant.client.PointIdFactory;
 import io.qdrant.client.QdrantClient;
 import io.qdrant.client.QdrantGrpcClient;
 import io.qdrant.client.ValueFactory;
 import io.qdrant.client.grpc.Common;
-import io.grpc.HttpConnectProxiedSocketAddress;
-import io.grpc.LoadBalancerRegistry;
-import io.grpc.ManagedChannelBuilder;
-import io.grpc.LoadBalancerProvider;
 import io.qdrant.client.grpc.JsonWithInt;
 import io.qdrant.client.grpc.Points;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -116,7 +126,7 @@ public abstract class QdrantConnection extends Task implements QdrantConnectionI
             ? null
             : runContext.render(this.proxy.getAddress()).as(String.class).filter(a -> !a.isBlank()).orElse(null);
 
-        QdrantGrpcClient.Builder builder = rProxyAddress == null
+        var builder = rProxyAddress == null
             ? QdrantGrpcClient.newBuilder(rHost, rPort, rTlsEnabled)
             : QdrantGrpcClient.newBuilder(buildProxiedChannel(runContext, rHost, rPort, rTlsEnabled, rProxyAddress), true);
         if (rApiKey != null && !rApiKey.isBlank()) {
@@ -126,25 +136,21 @@ public abstract class QdrantConnection extends Task implements QdrantConnectionI
         return new QdrantClient(builder.build());
     }
 
-    /**
-     * Mirrors what {@link QdrantGrpcClient.Builder} does for a host and port (forAddress, TLS or plaintext, user agent),
-     * and adds a proxy detector that tunnels through HTTP CONNECT. Error messages name the proxy address only, never credentials.
-     */
-    private io.grpc.ManagedChannel buildProxiedChannel(
+    private ManagedChannel buildProxiedChannel(
         RunContext runContext, String host, int port, boolean tls, String proxyAddress
     ) throws IllegalVariableEvaluationException {
-        var type = runContext.render(this.proxy.getType()).as(Proxy.Type.class).orElse(Proxy.Type.DIRECT);
-        if (type == Proxy.Type.SOCKS) {
+        var rType = runContext.render(this.proxy.getType()).as(Proxy.Type.class).orElse(Proxy.Type.DIRECT);
+        if (rType == Proxy.Type.SOCKS) {
             throw new IllegalArgumentException("Qdrant proxy type SOCKS is not supported, use HTTP");
         }
-        if (type != Proxy.Type.HTTP) {
+        if (rType != Proxy.Type.HTTP) {
             throw new IllegalArgumentException("'proxy.type' must be HTTP when 'proxy.address' is set");
         }
-        var proxyPort = runContext.render(this.proxy.getPort()).as(Integer.class)
+        var rProxyPort = runContext.render(this.proxy.getPort()).as(Integer.class)
             .orElseThrow(() -> new IllegalArgumentException("'proxy.port' is required when 'proxy.address' is set"));
-        validateRange("proxy.port", proxyPort, 1, 65535);
-        var username = runContext.render(this.proxy.getUsername()).as(String.class).filter(u -> !u.isEmpty()).orElse(null);
-        var password = runContext.render(this.proxy.getPassword()).as(String.class).filter(p -> !p.isEmpty()).orElse(null);
+        validateRange("proxy.port", rProxyPort, 1, 65535);
+        var rUsername = runContext.render(this.proxy.getUsername()).as(String.class).filter(u -> !u.isEmpty()).orElse(null);
+        var rPassword = runContext.render(this.proxy.getPassword()).as(String.class).filter(p -> !p.isEmpty()).orElse(null);
 
         var channelBuilder = ManagedChannelBuilder.forAddress(host, port);
         if (tls) {
@@ -152,9 +158,13 @@ public abstract class QdrantConnection extends Task implements QdrantConnectionI
         } else {
             channelBuilder.usePlaintext();
         }
-        channelBuilder.userAgent("qdrant-java/kestra");
+        // Same string as QdrantGrpcClient.Builder; the version is read from the jar manifest and may be absent
+        var sdkVersion = QdrantGrpcClient.class.getPackage().getImplementationVersion();
+        channelBuilder.userAgent("java-client/" + (sdkVersion == null ? "unknown" : sdkVersion) + " java/" + System.getProperty("java.version"));
+        channelBuilder.intercept(new ProxyUnavailableInterceptor(proxyAddress + ":" + rProxyPort));
 
-        var proxySocket = new InetSocketAddress(proxyAddress, proxyPort);
+        // gRPC passes an unresolved target, so the proxy resolves the Qdrant host
+        var proxySocket = new InetSocketAddress(proxyAddress, rProxyPort);
         channelBuilder.proxyDetector(target -> {
             if (!(target instanceof InetSocketAddress targetAddress)) {
                 return null;
@@ -162,15 +172,36 @@ public abstract class QdrantConnection extends Task implements QdrantConnectionI
             var proxied = HttpConnectProxiedSocketAddress.newBuilder()
                 .setTargetAddress(targetAddress)
                 .setProxyAddress(proxySocket);
-            if (username != null) {
-                proxied.setUsername(username);
+            if (rUsername != null) {
+                proxied.setUsername(rUsername);
             }
-            if (password != null) {
-                proxied.setPassword(password);
+            if (rPassword != null) {
+                proxied.setPassword(rPassword);
             }
             return proxied.build();
         });
         return channelBuilder.build();
+    }
+
+    /** Names the proxy (address and port only, never credentials) when the channel is UNAVAILABLE. */
+    private record ProxyUnavailableInterceptor(String proxy) implements ClientInterceptor {
+        @Override
+        public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(MethodDescriptor<ReqT, RespT> method, CallOptions callOptions, Channel next) {
+            return new ForwardingClientCall.SimpleForwardingClientCall<>(next.newCall(method, callOptions)) {
+                @Override
+                public void start(Listener<RespT> responseListener, Metadata headers) {
+                    super.start(new ForwardingClientCallListener.SimpleForwardingClientCallListener<>(responseListener) {
+                        @Override
+                        public void onClose(Status status, Metadata trailers) {
+                            if (status.getCode() == Status.Code.UNAVAILABLE) {
+                                status = status.augmentDescription("through HTTP proxy " + proxy + ", check that the proxy is reachable");
+                            }
+                            super.onClose(status, trailers);
+                        }
+                    }, headers);
+                }
+            };
+        }
     }
 
     protected static List<Object> renderList(RunContext runContext, Property<List<Object>> property, String name)

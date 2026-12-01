@@ -2,8 +2,12 @@ package io.kestra.plugin.qdrant;
 
 import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.models.property.Property;
-import org.junit.jupiter.api.Test;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
+import io.qdrant.client.grpc.Collections.Distance;
+import io.qdrant.client.grpc.Collections.VectorParams;
 import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -16,6 +20,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -33,6 +38,7 @@ class QdrantProxyTest extends QdrantTest {
         final List<String> connectLines = new CopyOnWriteArrayList<>();
         final List<String> authHeaders = new CopyOnWriteArrayList<>();
         final List<Integer> statuses = new CopyOnWriteArrayList<>();
+        private final List<Socket> sockets = new CopyOnWriteArrayList<>();
         private final String expectedAuth;
 
         ConnectProxy(String user, String password) throws IOException {
@@ -43,6 +49,7 @@ class QdrantProxyTest extends QdrantTest {
                 while (!server.isClosed()) {
                     try {
                         var client = server.accept();
+                        sockets.add(client);
                         var handler = new Thread(() -> handle(client));
                         handler.setDaemon(true);
                         handler.start();
@@ -83,6 +90,7 @@ class QdrantProxyTest extends QdrantTest {
                 var target = lines[0].split(" ")[1];
                 var idx = target.lastIndexOf(':');
                 try (var upstream = new Socket(target.substring(0, idx), Integer.parseInt(target.substring(idx + 1)))) {
+                    sockets.add(upstream);
                     out.write("HTTP/1.1 200 Connection established\r\n\r\n".getBytes(StandardCharsets.UTF_8));
                     out.flush();
                     var pipe = new Thread(() ->
@@ -119,6 +127,12 @@ class QdrantProxyTest extends QdrantTest {
         @Override
         public void close() throws IOException {
             server.close();
+            for (var socket : sockets) {
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                }
+            }
         }
     }
 
@@ -148,8 +162,8 @@ class QdrantProxyTest extends QdrantTest {
             var task = task(http(proxy.port(), "s3cret"));
             var runContext = runContextFactory.of();
             try (var client = task.buildClient(runContext)) {
-                client.createCollectionAsync(collectionName, io.qdrant.client.grpc.Collections.VectorParams.newBuilder()
-                    .setSize(DIMENSION).setDistance(io.qdrant.client.grpc.Collections.Distance.Cosine).build()).get();
+                client.createCollectionAsync(collectionName, VectorParams.newBuilder()
+                    .setSize(DIMENSION).setDistance(Distance.Cosine).build()).get();
             }
 
             var output = task.run(runContext);
@@ -161,35 +175,77 @@ class QdrantProxyTest extends QdrantTest {
         }
     }
 
+    /** Whole cause chain, with each throwable's toString, as Kestra would log it. */
+    private static String chain(Throwable t) {
+        var sb = new StringBuilder();
+        for (var c = t; c != null; c = c.getCause() == c ? null : c.getCause()) {
+            sb.append(c).append('\n');
+        }
+        return sb.toString();
+    }
+
+    private static StatusRuntimeException statusIn(Throwable t) {
+        for (var c = t; c != null; c = c.getCause() == c ? null : c.getCause()) {
+            if (c instanceof StatusRuntimeException sre) {
+                return sre;
+            }
+        }
+        return null;
+    }
+
     @Test
     void shouldFailWithWrongProxyPassword() throws Exception {
         Assumptions.assumeTrue(isQdrantAvailable());
+        var wrong = "wrong-pwd-" + UUID.randomUUID();
         try (var proxy = new ConnectProxy("kestra", "s3cret")) {
-            var task = task(http(proxy.port(), "wrong"));
+            var task = task(http(proxy.port(), wrong));
 
             var ex = assertThrows(Exception.class, () -> task.run(runContextFactory.of()));
 
             assertThat(proxy.statuses.getFirst(), is(407));
-            assertThat(String.valueOf(ex.getMessage()), not(containsString("wrong")));
+            var sre = statusIn(ex);
+            assertThat(sre == null ? null : sre.getStatus().getCode(), is(Status.Code.UNAVAILABLE));
+            assertThat(chain(ex), not(containsString(wrong)));
+            assertThat(chain(ex), not(containsString("s3cret")));
+            assertThat(chain(ex), not(containsString(Base64.getEncoder().encodeToString(("kestra:" + wrong).getBytes(StandardCharsets.UTF_8)))));
         }
     }
 
     @Test
-    void shouldNotUseProxyWhenNotConfigured() throws Exception {
-        Assumptions.assumeTrue(isQdrantAvailable());
-        try (var proxy = new ConnectProxy("kestra", "s3cret")) {
-            var task = task(null);
-            try (var client = task.buildClient(runContextFactory.of())) {
-                client.listCollectionsAsync().get();
-            }
-            assertThat(proxy.connectLines, is(empty()));
+    void shouldNameProxyWhenUnreachable() throws Exception {
+        int closedPort;
+        try (var s = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            closedPort = s.getLocalPort();
         }
+        var password = "pwd-" + UUID.randomUUID();
+        var task = task(http(closedPort, password));
+
+        Throwable ex;
+        try (var client = task.buildClient(runContextFactory.of())) {
+            ex = assertThrows(Exception.class, () -> client.listCollectionsAsync().get());
+        }
+
+        var sre = statusIn(ex);
+        assertThat(sre == null ? null : sre.getStatus().getCode(), is(Status.Code.UNAVAILABLE));
+        assertThat(chain(ex), containsString("through HTTP proxy 127.0.0.1:" + closedPort));
+        assertThat(chain(ex), not(containsString(password)));
+        assertThat(chain(ex), not(containsString("kestra:")));
     }
 
     @Test
     void shouldIgnoreProxyWithBlankAddress() throws Exception {
-        var task = task(ProxyConfiguration.builder().address(Property.ofValue("  ")).build());
-        task.buildClient(runContextFactory.of()).close();
+        Assumptions.assumeTrue(isQdrantAvailable());
+        try (var proxy = new ConnectProxy("kestra", "s3cret")) {
+            var blank = ProxyConfiguration.builder()
+                .type(Property.ofValue(Proxy.Type.HTTP))
+                .address(Property.ofValue("  "))
+                .port(Property.ofValue(proxy.port()))
+                .build();
+            try (var client = task(blank).buildClient(runContextFactory.of())) {
+                client.listCollectionsAsync().get();
+            }
+            assertThat(proxy.connectLines, is(empty()));
+        }
     }
 
     @Test
