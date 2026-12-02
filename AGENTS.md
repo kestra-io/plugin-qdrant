@@ -13,10 +13,10 @@ Teams building AI-powered workflows and retrieval-augmented generation (RAG) sys
 ### Architecture
 
 Single-module plugin with a flat package layout (no sub-packages):
-- `QdrantConnectionInterface` — interface for shared connection properties (`host`, `port`, `apiKey`, `tlsEnabled`).
+- `QdrantConnectionInterface` — interface for shared connection properties (`host`, `port`, `apiKey`, `tlsEnabled`, `proxy`).
 - `QdrantConnection` — abstract base `Task` implementing connection properties, gRPC client lifecycle (`buildClient`), and conversion helpers between Java/Kestra types and Qdrant protobuf structures.
 - All tasks extend `QdrantConnection`.
-- SDK: `io.qdrant:client:1.19.0`.
+- SDK: `io.qdrant:client:1.20.0`.
 
 ### Key Plugin Classes
 

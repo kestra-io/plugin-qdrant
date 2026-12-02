@@ -78,6 +78,30 @@ import java.util.Map;
                       - name: text_sparse
                         modifier: IDF
                 """
+        ),
+        @Example(
+            title = "Create a collection through an HTTP proxy with Basic authentication",
+            full = true,
+            code = """
+                id: qdrant_create_collection_proxy
+                namespace: company.team
+
+                tasks:
+                  - id: create_collection
+                    type: io.kestra.plugin.qdrant.CreateCollection
+                    host: "{{ secret('QDRANT_HOST') }}"
+                    apiKey: "{{ secret('QDRANT_API_KEY') }}"
+                    tlsEnabled: true
+                    proxy:
+                      type: HTTP
+                      address: proxy.example.com
+                      port: 3128
+                      username: "{{ secret('PROXY_USER') }}"
+                      password: "{{ secret('PROXY_PASSWORD') }}"
+                    collectionName: docs
+                    vectorSize: 1536
+                    distance: COSINE
+                """
         )
     }
 )

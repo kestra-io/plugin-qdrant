@@ -9,6 +9,20 @@ All tasks inherit common connection properties:
 - `port`: The gRPC port (default: `6334`).
 - `apiKey`: The API key for authentication with Qdrant Cloud or secure self-hosted instances (optional, secret).
 - `tlsEnabled`: Whether to connect using TLS/SSL encryption (default: `false`).
+- `proxy`: An HTTP proxy to reach Qdrant through (optional). See [Proxy](#proxy).
+
+## Proxy
+
+Set `proxy` with `type: HTTP`, `address` and `port` to tunnel the gRPC traffic through an HTTP proxy with `CONNECT`. Add `username` and `password` (use `secret()`) for Basic authentication. `type` defaults to `DIRECT`, so an `address` without `type: HTTP` is rejected rather than ignored. SOCKS proxies and non-Basic proxy authentication (NTLM, Kerberos) are not supported. Without `proxy`, the connection is unchanged.
+
+```yaml
+proxy:
+  type: HTTP
+  address: proxy.example.com
+  port: 3128
+  username: "{{ secret('PROXY_USER') }}"
+  password: "{{ secret('PROXY_PASSWORD') }}"
+```
 
 ## Tasks
 
