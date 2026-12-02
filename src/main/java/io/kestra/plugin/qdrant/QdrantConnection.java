@@ -1,14 +1,5 @@
 package io.kestra.plugin.qdrant;
 
-import io.kestra.core.exceptions.IllegalVariableEvaluationException;
-import io.kestra.core.http.client.configurations.ProxyConfiguration;
-import io.kestra.core.models.annotations.PluginProperty;
-import io.kestra.core.models.property.Property;
-import io.kestra.core.models.tasks.Task;
-import io.kestra.core.models.tasks.common.FetchOutput;
-import io.kestra.core.models.tasks.common.FetchType;
-import io.kestra.core.runners.RunContext;
-import io.kestra.core.serializers.FileSerde;
 import io.grpc.CallOptions;
 import io.grpc.Channel;
 import io.grpc.ClientCall;
@@ -23,6 +14,15 @@ import io.grpc.ManagedChannelBuilder;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.Status;
+import io.kestra.core.exceptions.IllegalVariableEvaluationException;
+import io.kestra.core.http.client.configurations.ProxyConfiguration;
+import io.kestra.core.models.annotations.PluginProperty;
+import io.kestra.core.models.property.Property;
+import io.kestra.core.models.tasks.Task;
+import io.kestra.core.models.tasks.common.FetchOutput;
+import io.kestra.core.models.tasks.common.FetchType;
+import io.kestra.core.runners.RunContext;
+import io.kestra.core.serializers.FileSerde;
 import io.qdrant.client.ConditionFactory;
 import io.qdrant.client.PointIdFactory;
 import io.qdrant.client.QdrantClient;
@@ -137,7 +137,7 @@ public abstract class QdrantConnection extends Task implements QdrantConnectionI
     }
 
     private ManagedChannel buildProxiedChannel(
-        RunContext runContext, String host, int port, boolean tls, String proxyAddress
+        RunContext runContext, String rHost, int rPort, boolean rTls, String rProxyAddress
     ) throws IllegalVariableEvaluationException {
         var rType = runContext.render(this.proxy.getType()).as(Proxy.Type.class).orElse(Proxy.Type.DIRECT);
         if (rType == Proxy.Type.SOCKS) {
@@ -152,8 +152,8 @@ public abstract class QdrantConnection extends Task implements QdrantConnectionI
         var rUsername = runContext.render(this.proxy.getUsername()).as(String.class).filter(u -> !u.isEmpty()).orElse(null);
         var rPassword = runContext.render(this.proxy.getPassword()).as(String.class).filter(p -> !p.isEmpty()).orElse(null);
 
-        var channelBuilder = ManagedChannelBuilder.forAddress(host, port);
-        if (tls) {
+        var channelBuilder = ManagedChannelBuilder.forAddress(rHost, rPort);
+        if (rTls) {
             channelBuilder.useTransportSecurity();
         } else {
             channelBuilder.usePlaintext();
@@ -161,10 +161,10 @@ public abstract class QdrantConnection extends Task implements QdrantConnectionI
         // Same string as QdrantGrpcClient.Builder; the version is read from the jar manifest and may be absent
         var sdkVersion = QdrantGrpcClient.class.getPackage().getImplementationVersion();
         channelBuilder.userAgent("java-client/" + (sdkVersion == null ? "unknown" : sdkVersion) + " java/" + System.getProperty("java.version"));
-        channelBuilder.intercept(new ProxyUnavailableInterceptor(proxyAddress + ":" + rProxyPort));
+        channelBuilder.intercept(new ProxyUnavailableInterceptor(rProxyAddress + ":" + rProxyPort));
 
         // gRPC passes an unresolved target, so the proxy resolves the Qdrant host
-        var proxySocket = new InetSocketAddress(proxyAddress, rProxyPort);
+        var proxySocket = new InetSocketAddress(rProxyAddress, rProxyPort);
         channelBuilder.proxyDetector(target -> {
             if (!(target instanceof InetSocketAddress targetAddress)) {
                 return null;

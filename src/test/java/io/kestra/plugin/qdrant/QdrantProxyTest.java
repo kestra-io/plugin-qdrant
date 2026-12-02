@@ -1,9 +1,9 @@
 package io.kestra.plugin.qdrant;
 
-import io.kestra.core.http.client.configurations.ProxyConfiguration;
-import io.kestra.core.models.property.Property;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
+import io.kestra.core.http.client.configurations.ProxyConfiguration;
+import io.kestra.core.models.property.Property;
 import io.qdrant.client.grpc.Collections.Distance;
 import io.qdrant.client.grpc.Collections.VectorParams;
 import org.junit.jupiter.api.Assumptions;
